@@ -278,6 +278,7 @@
         <strong>📈 거리별 고도 프로파일</strong>
         <span id="ele-readout" style="color: var(--brand); font-weight: 700;">탭·드래그 시 지도 위치 표시</span>
       </div>
+      <div id="slope-summary" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:-2px 0 8px; padding:8px 10px; background:#fff; border:1px solid var(--border); border-radius:10px; font-size:12px;"></div>
       <div class="ele-card">
         <svg id="ele-svg" viewBox="0 0 360 155"></svg>
       </div>
@@ -392,6 +393,93 @@
       wrap.addEventListener('pointercancel', () => dragState = null);
     })();
 
+    const SLOPE_META = {
+      flat:       { sym: '→', label: '평지',     color: '#2563EB' },
+      steep_up:   { sym: '⬈', label: '급오르막', color: '#EC4899' },
+      up:         { sym: '↗', label: '오르막',   color: '#F59E0B' },
+      down:       { sym: '↘', label: '내리막',   color: '#2DD4BF' },
+      steep_down: { sym: '⬊', label: '급내리막', color: '#22C55E' },
+    };
+    const SLOPE_ORDER = ['flat', 'steep_up', 'up', 'down', 'steep_down'];
+
+    function slopeCat(gradePct) {
+      if (gradePct >= 12) return 'steep_up';
+      if (gradePct >= 4) return 'up';
+      if (gradePct <= -12) return 'steep_down';
+      if (gradePct <= -4) return 'down';
+      return 'flat';
+    }
+
+    function computeSlopeSegments(trk) {
+      if (!trk || trk.length < 2) return [];
+      const win = Math.max(0.08, Math.min(0.22, (trk[trk.length - 1][0] || 10) / 140));
+      const raw = [];
+      for (let i = 0; i < trk.length - 1; i++) {
+        const d0 = trk[i][0], d1 = trk[i + 1][0];
+        const mid = (d0 + d1) / 2;
+        let l = i, r = i + 1;
+        while (l > 0 && mid - trk[l][0] < win / 2) l--;
+        while (r < trk.length - 1 && trk[r][0] - mid < win / 2) r++;
+        const dd = (trk[r][0] - trk[l][0]) * 1000;
+        const g = dd > 1 ? ((trk[r][1] - trk[l][1]) / dd) * 100 : 0;
+        raw.push({ i, cat: slopeCat(g) });
+      }
+      const segs = [];
+      for (let k = 0; k < raw.length; k++) {
+        const c = raw[k].cat;
+        if (segs.length && segs[segs.length - 1].cat === c) {
+          segs[segs.length - 1].end = k + 1;
+        } else {
+          segs.push({ cat: c, start: k, end: k + 1 });
+        }
+      }
+      // Merge tiny <0.09km blips into previous segment for clean Suunto-like blocks
+      const merged = [];
+      for (const s of segs) {
+        const dLen = (trk[s.end][0] - trk[s.start][0]);
+        if (merged.length && dLen < 0.09) {
+          merged[merged.length - 1].end = s.end;
+        } else {
+          merged.push({ ...s });
+        }
+      }
+      return merged.reduce((acc, s) => {
+        if (acc.length && acc[acc.length - 1].cat === s.cat) acc[acc.length - 1].end = s.end;
+        else acc.push(s);
+        return acc;
+      }, []);
+    }
+
+    function renderSlopeSummary(elId, segs, trk) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      const counts = { flat: 0, steep_up: 0, up: 0, down: 0, steep_down: 0 };
+      const dists = { flat: 0, steep_up: 0, up: 0, down: 0, steep_down: 0 };
+      segs.forEach(s => {
+        counts[s.cat]++;
+        dists[s.cat] += Math.max(0, trk[s.end][0] - trk[s.start][0]);
+      });
+      const totalD = Math.max(0.01, trk[trk.length - 1][0] || 1);
+      const chips = SLOPE_ORDER.map(k => {
+        const m = SLOPE_META[k];
+        return `<span style="display:inline-flex;align-items:center;gap:3px;font-weight:700;color:#0f172a;">` +
+          `<span style="color:${m.color};font-size:13px;line-height:1;">${m.sym}</span>` +
+          `<span>${counts[k]}</span></span>`;
+      }).join('');
+      const bars = SLOPE_ORDER.filter(k => dists[k] > 0).map(k =>
+        `<span style="width:${(dists[k]/totalD*100).toFixed(1)}%;background:${SLOPE_META[k].color};height:100%;display:block;" title="${SLOPE_META[k].label} ${dists[k].toFixed(2)}km"></span>`
+      ).join('');
+      const legend = SLOPE_ORDER.map(k => {
+        const m = SLOPE_META[k];
+        return `<span style="font-size:10.5px;color:#475569;display:inline-flex;align-items:center;gap:3px;">` +
+          `<i style="width:7px;height:7px;border-radius:2px;background:${m.color};display:inline-block;"></i>` +
+          `${m.label} ${dists[k].toFixed(1)}k</span>`;
+      }).join('');
+      el.innerHTML = `<div style="display:flex;align-items:center;gap:10px;width:100%;flex-wrap:wrap;"><strong style="font-size:11.5px;color:#334155;">경로 구간</strong>${chips}</div>` +
+        `<div style="display:flex;width:100%;height:5px;border-radius:99px;overflow:hidden;background:#e2e8f0;margin-top:2px;">${bars}</div>` +
+        `<div style="display:flex;flex-wrap:wrap;gap:4px 10px;width:100%;margin-top:1px;">${legend}</div>`;
+    }
+
     function selectCourse(id) {
       activeId = id;
       resetZoom();
@@ -460,12 +548,27 @@
         return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(isStart||isEnd)?7:5}" fill="${col}" stroke="#fff" stroke-width="2"/>` +
           (lbl ? `<text x="${(x+8).toFixed(1)}" y="${(y+4).toFixed(1)}" font-size="13" font-weight="800" fill="#0f172a" stroke="#fff" stroke-width="3" paint-order="stroke">${escXml(lbl)}</text>` : '');
       }).join('');
-      svg.innerHTML = `<polyline points="${pts}" fill="none" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" opacity="0.85"/>` +
-        `<polyline points="${pts}" fill="none" stroke="#e11d48" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>` +
+      const trk = g.track || [];
+      const slopeSegs = computeSlopeSegments(trk);
+      const catRank = {};
+      slopeSegs.forEach((s, idx) => {
+        catRank[s.cat] = (catRank[s.cat] || 0) + 1;
+        s.rank = catRank[s.cat];
+        s.idx = idx;
+      });
+      window._curSegs = slopeSegs;
+      window._curTrk = trk;
+      const mapSegLines = slopeSegs.map((s, idx) => {
+        const sPts = trk.slice(s.start, s.end + 1).map(p => `${px(p[3]).toFixed(1)},${py(p[2]).toFixed(1)}`).join(' ');
+        return `<polyline class="map-slope-seg" data-seg="${idx}" points="${sPts}" fill="none" stroke="${SLOPE_META[s.cat].color}" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>`;
+      }).join('');
+      svg.innerHTML = `<polyline points="${pts}" fill="none" stroke="#ffffff" stroke-width="6.5" stroke-linejoin="round" stroke-linecap="round" opacity="0.9"/>` +
+        mapSegLines +
         wptMarks +
         `<circle id="map-cursor" cx="-99" cy="-99" r="8" fill="#2563eb" stroke="#fff" stroke-width="2.5" style="display:none;"/>`;
 
-      // Elevation profile
+      // Elevation profile (Suunto slope-colored)
+      renderSlopeSummary('slope-summary', slopeSegs, trk);
       const eleSvg = document.getElementById('ele-svg');
       const W = 360, H = 155, padL = 34, padR = 10, padT = 14, padB = 24;
       const cw = W - padL - padR, ch = H - padT - padB;
@@ -474,9 +577,14 @@
       const maxE = Math.ceil(((g.max_ele_m || 100) + 10) / 50) * 50;
       const ex = d => padL + (d / maxD) * cw;
       const ey = e => padT + ch - ((e - minE) / Math.max(1, maxE - minE)) * ch;
-      const trk = g.track || [];
+      const baseY = (padT + ch).toFixed(1);
       const linePts = trk.map(p => `${ex(p[0]).toFixed(1)},${ey(p[1]).toFixed(1)}`).join(' ');
-      const areaPts = `${ex(0).toFixed(1)},${(padT+ch).toFixed(1)} ` + linePts + ` ${ex(maxD).toFixed(1)},${(padT+ch).toFixed(1)}`;
+      const segAreas = slopeSegs.map((s, idx) => {
+        const slice = trk.slice(s.start, s.end + 1);
+        const sLine = slice.map(p => `${ex(p[0]).toFixed(1)},${ey(p[1]).toFixed(1)}`).join(' ');
+        const x0 = ex(slice[0][0]).toFixed(1), x1 = ex(slice[slice.length - 1][0]).toFixed(1);
+        return `<polygon class="ele-slope-seg" data-seg="${idx}" points="${x0},${baseY} ${sLine} ${x1},${baseY}" fill="${SLOPE_META[s.cat].color}" opacity="0.84"/>`;
+      }).join('');
       let grid = '';
       for (let i = 0; i <= 3; i++) {
         const val = Math.round(minE + (maxE - minE) * i / 3);
@@ -485,8 +593,8 @@
         grid += `<text x="${padL-4}" y="${(y+3).toFixed(1)}" font-size="9" fill="#64748b" text-anchor="end">${val}m</text>`;
       }
       eleSvg.innerHTML = `${grid}
-        <polygon points="${areaPts}" fill="#0f766e" opacity="0.14"/>
-        <polyline points="${linePts}" fill="none" stroke="#0f766e" stroke-width="2" stroke-linejoin="round"/>
+        ${segAreas}
+        <polyline points="${linePts}" fill="none" stroke="#0f172a" stroke-width="1.2" stroke-linejoin="round" opacity="0.85"/>
         <text x="${padL}" y="${H-6}" font-size="9.5" fill="#64748b">0 km</text>
         <text x="${W-padR}" y="${H-6}" font-size="9.5" fill="#64748b" text-anchor="end">${maxD} km</text>
         <line id="ele-line" x1="-10" y1="${padT}" x2="-10" y2="${padT+ch}" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3,2" style="display:none;"/>
@@ -498,14 +606,37 @@
         const x = ((clientX - rect.left) / rect.width) * W;
         const frac = Math.max(0, Math.min(1, (x - padL) / cw));
         const targetD = frac * maxD;
-        let best = trk[0];
-        for (const p of trk) if (Math.abs(p[0] - targetD) < Math.abs(best[0] - targetD)) best = p;
+        let bestIdx = 0;
+        for (let i = 1; i < trk.length; i++) if (Math.abs(trk[i][0] - targetD) < Math.abs(trk[bestIdx][0] - targetD)) bestIdx = i;
+        const best = trk[bestIdx];
         const lx = ex(best[0]), ly = ey(best[1]);
         const line = document.getElementById('ele-line'), dot = document.getElementById('ele-dot');
         if (line) { line.setAttribute('x1', lx); line.setAttribute('x2', lx); line.style.display = 'block'; }
         if (dot) { dot.setAttribute('cx', lx); dot.setAttribute('cy', ly); dot.style.display = 'block'; }
         const mc = document.getElementById('map-cursor');
         if (mc) { mc.setAttribute('cx', px(best[3]).toFixed(1)); mc.setAttribute('cy', py(best[2]).toFixed(1)); mc.style.display = 'block'; }
+        const activeSeg = slopeSegs.find(s => bestIdx >= s.start && bestIdx <= s.end) || slopeSegs[0];
+        if (activeSeg) {
+          const m = SLOPE_META[activeSeg.cat];
+          const sLenM = Math.round((trk[activeSeg.end][0] - trk[activeSeg.start][0]) * 1000);
+          const sElev = Math.round(trk[activeSeg.end][1] - trk[activeSeg.start][1]);
+          const elevTxt = sElev >= 0 ? `+${sElev} m` : `${sElev} m`;
+          const lenTxt = sLenM >= 1000 ? `${(sLenM/1000).toFixed(2)} km` : `${sLenM} m`;
+          const sumEl = document.getElementById('slope-summary');
+          if (sumEl) {
+            sumEl.innerHTML = `<div style="display:flex;align-items:center;gap:10px;width:100%;flex-wrap:wrap;">` +
+              `<strong style="color:${m.color};font-size:13px;">${m.label} ${activeSeg.rank}/${catRank[activeSeg.cat]}</strong>` +
+              `<span style="color:#0f172a;font-weight:700;">${m.sym} ${elevTxt}</span>` +
+              `<span style="color:#475569;font-weight:700;">📏 ${lenTxt}</span>` +
+              `<span style="margin-left:auto;font-size:11px;color:#64748b;cursor:pointer;" onclick="renderSlopeSummary('slope-summary', window._curSegs, window._curTrk);document.querySelectorAll('.ele-slope-seg').forEach(e=>e.setAttribute('opacity','0.84'));document.querySelectorAll('.map-slope-seg').forEach(e=>{e.setAttribute('opacity','1');e.setAttribute('stroke-width','4');});">전체 ✕</span></div>`;
+          }
+          document.querySelectorAll('.ele-slope-seg').forEach(el => el.setAttribute('opacity', Number(el.dataset.seg) === activeSeg.idx ? '0.96' : '0.32'));
+          document.querySelectorAll('.map-slope-seg').forEach(el => {
+            const si = Number(el.dataset.seg);
+            el.setAttribute('opacity', si <= activeSeg.idx ? '1' : '0.3');
+            el.setAttribute('stroke-width', si === activeSeg.idx ? '6' : '4');
+          });
+        }
         if (readout) readout.textContent = `${best[0].toFixed(2)} km · ${Math.round(best[1])} m`;
       }
       eleSvg.onpointerdown = e => { updateAtClientX(e.clientX); eleSvg.setPointerCapture(e.pointerId); };
