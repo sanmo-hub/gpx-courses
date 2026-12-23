@@ -455,6 +455,14 @@
       }, []);
     }
 
+    function slopeArrowSvg(cat, color, size = 14) {
+      const deg = { flat: 0, up: -38, steep_up: -65, down: 38, steep_down: 65 }[cat] || 0;
+      return `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" style="vertical-align:-2px;flex-shrink:0;">` +
+        `<g transform="rotate(${deg} 8 8)">` +
+        `<path d="M2.5 8H12.5M9 4.2L13 8L9 11.8" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</g></svg>`;
+    }
+
     function renderSlopeSummary(elId, segs, trk) {
       const el = document.getElementById(elId);
       if (!el) return;
@@ -468,7 +476,7 @@
       const chips = SLOPE_ORDER.map(k => {
         const m = SLOPE_META[k];
         return `<span style="display:inline-flex;align-items:center;gap:3px;font-weight:700;color:#0f172a;">` +
-          `<span style="color:${m.color};font-size:13px;line-height:1;">${m.sym}</span>` +
+          `${slopeArrowSvg(k, m.color, 13)}` +
           `<span>${counts[k]}</span></span>`;
       }).join('');
       const bars = SLOPE_ORDER.filter(k => dists[k] > 0).map(k =>
@@ -681,7 +689,7 @@
             const rulerSvg = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" style="vertical-align:-2px;margin-right:2px;"><rect x="1.5" y="4.5" width="13" height="7" rx="1.2" stroke="${m.color}" stroke-width="1.6"/><path d="M5 4.5V7.5M8 4.5V6.8M11 4.5V7.5" stroke="${m.color}" stroke-width="1.4" stroke-linecap="round"/></svg>`;
             sumEl.innerHTML = `<div style="display:flex;align-items:center;gap:10px;width:100%;flex-wrap:wrap;">` +
               `<strong style="color:${m.color};font-size:13px;">${m.label} ${activeSeg.rank}/${catRank[activeSeg.cat]}</strong>` +
-              `<span style="color:#0f172a;font-weight:700;"><span style="color:${m.color};font-size:14px;line-height:1;margin-right:2px;">${m.sym}</span>${elevTxt}</span>` +
+              `<span style="color:#0f172a;font-weight:700;display:inline-flex;align-items:center;gap:2px;">${slopeArrowSvg(activeSeg.cat, m.color, 14)}${elevTxt}</span>` +
               `<span style="color:#475569;font-weight:700;display:inline-flex;align-items:center;">${rulerSvg}${lenTxt}</span>` +
               `<span id="slope-rst-btn" style="margin-left:auto;font-size:11px;color:#64748b;cursor:pointer;">전체 ✕</span></div>`;
             const rst = document.getElementById('slope-rst-btn');
