@@ -701,7 +701,7 @@
         if (readout) readout.textContent = `${best[0].toFixed(2)} km · ${Math.round(best[1])} m`;
       }
 
-      let ePinch = null;
+      let ePinch = null, ePan = null;
       eleSvg.onwheel = e => {
         e.preventDefault();
         const rect = eleSvg.getBoundingClientRect();
@@ -710,13 +710,20 @@
       };
       eleSvg.ontouchstart = e => {
         if (e.touches.length === 2) {
+          ePan = null;
           const rect = eleSvg.getBoundingClientRect();
           const x0 = e.touches[0].clientX, x1 = e.touches[1].clientX;
           const dist = Math.max(20, Math.abs(x1 - x0));
           const midFrac = Math.max(0, Math.min(1, ((((x0 + x1) / 2 - rect.left) / rect.width) * W - padL) / cw));
           ePinch = { dist, d0: viewD0, d1: viewD1, midD: viewD0 + midFrac * (viewD1 - viewD0) };
         } else if (e.touches.length === 1) {
-          updateAtClientX(e.touches[0].clientX);
+          const isZoomed = (viewD1 - viewD0) < maxD * 0.99;
+          if (isZoomed) {
+            ePan = { startX: e.touches[0].clientX, d0: viewD0, d1: viewD1, moved: false };
+          } else {
+            ePan = null;
+            updateAtClientX(e.touches[0].clientX);
+          }
         }
       };
       eleSvg.ontouchmove = e => {
@@ -731,13 +738,63 @@
           [viewD0, viewD1] = clampView(ePinch.midD - newMidFrac * newSpan, ePinch.midD + (1 - newMidFrac) * newSpan);
           drawEle();
         } else if (e.touches.length === 1 && !ePinch) {
-          e.preventDefault();
-          updateAtClientX(e.touches[0].clientX);
+          if (ePan) {
+            const dxPx = e.touches[0].clientX - ePan.startX;
+            if (Math.abs(dxPx) > 6) ePan.moved = true;
+            if (ePan.moved) {
+              e.preventDefault();
+              const rect = eleSvg.getBoundingClientRect();
+              const plotPx = rect.width * (cw / W);
+              const shiftD = -(dxPx / Math.max(1, plotPx)) * (ePan.d1 - ePan.d0);
+              [viewD0, viewD1] = clampView(ePan.d0 + shiftD, ePan.d1 + shiftD);
+              drawEle();
+            }
+          } else {
+            e.preventDefault();
+            updateAtClientX(e.touches[0].clientX);
+          }
         }
       };
-      eleSvg.ontouchend = e => { if (e.touches.length < 2) ePinch = null; };
-      eleSvg.onpointerdown = e => { if (e.pointerType === 'mouse') { updateAtClientX(e.clientX); eleSvg.setPointerCapture(e.pointerId); } };
-      eleSvg.onpointermove = e => { if (e.pointerType === 'mouse' && e.buttons) updateAtClientX(e.clientX); };
+      eleSvg.ontouchend = e => {
+        if (e.touches.length < 2) ePinch = null;
+        if (ePan && !ePan.moved && e.changedTouches.length === 1) {
+          updateAtClientX(e.changedTouches[0].clientX);
+        }
+        if (e.touches.length === 0) ePan = null;
+      };
+      eleSvg.onpointerdown = e => {
+        if (e.pointerType === 'mouse') {
+          if ((viewD1 - viewD0) < maxD * 0.99) {
+            ePan = { startX: e.clientX, d0: viewD0, d1: viewD1, moved: false };
+          } else {
+            updateAtClientX(e.clientX);
+          }
+          eleSvg.setPointerCapture(e.pointerId);
+        }
+      };
+      eleSvg.onpointermove = e => {
+        if (e.pointerType === 'mouse' && e.buttons) {
+          if (ePan) {
+            const dxPx = e.clientX - ePan.startX;
+            if (Math.abs(dxPx) > 4) ePan.moved = true;
+            if (ePan.moved) {
+              const rect = eleSvg.getBoundingClientRect();
+              const plotPx = rect.width * (cw / W);
+              const shiftD = -(dxPx / Math.max(1, plotPx)) * (ePan.d1 - ePan.d0);
+              [viewD0, viewD1] = clampView(ePan.d0 + shiftD, ePan.d1 + shiftD);
+              drawEle();
+            }
+          } else {
+            updateAtClientX(e.clientX);
+          }
+        }
+      };
+      eleSvg.onpointerup = e => {
+        if (e.pointerType === 'mouse' && ePan) {
+          if (!ePan.moved) updateAtClientX(e.clientX);
+          ePan = null;
+        }
+      };
 
       // Waypoints
       const wlist = (g.waypoints || []).filter(w => w.cat !== 'turn' || w.major);
