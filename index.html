@@ -274,13 +274,18 @@
         <div class="attrib">© OpenTopoMap</div>
       </div>
 
-      <div class="sec-head">
+      <div class="sec-head" style="gap:8px;flex-wrap:wrap;">
         <strong>📈 거리별 고도 프로파일</strong>
-        <span id="ele-readout" style="color: var(--brand); font-weight: 700;">탭·드래그 시 지도 위치 표시</span>
+        <div style="display:flex;align-items:center;gap:4px;margin-left:auto;">
+          <button type="button" id="ele-zoom-out" style="width:28px;height:26px;border:1px solid var(--border);border-radius:7px;background:#fff;font-size:15px;font-weight:800;color:#0f172a;cursor:pointer;">−</button>
+          <button type="button" id="ele-zoom-in" style="width:28px;height:26px;border:1px solid var(--border);border-radius:7px;background:#fff;font-size:15px;font-weight:800;color:#0f172a;cursor:pointer;">+</button>
+          <button type="button" id="ele-zoom-reset" style="height:26px;padding:0 8px;border:1px solid var(--border);border-radius:7px;background:#fff;font-size:11px;font-weight:700;color:#334155;cursor:pointer;">전체</button>
+        </div>
       </div>
+      <div id="ele-readout" style="font-size:11px;color:var(--brand);font-weight:700;margin:-4px 0 6px;text-align:right;">탭·드래그 시 위치 표시 · 두 손가락 좌우 핀치 줌</div>
       <div id="slope-summary" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin:-2px 0 8px; padding:8px 10px; background:#fff; border:1px solid var(--border); border-radius:10px; font-size:12px;"></div>
       <div class="ele-card">
-        <svg id="ele-svg" viewBox="0 0 360 155"></svg>
+        <svg id="ele-svg" viewBox="0 0 360 155" style="touch-action:pan-y;user-select:none;"></svg>
       </div>
 
       <div class="sec-head">
@@ -567,48 +572,96 @@
         wptMarks +
         `<circle id="map-cursor" cx="-99" cy="-99" r="8" fill="#2563eb" stroke="#fff" stroke-width="2.5" style="display:none;"/>`;
 
-      // Elevation profile (Suunto slope-colored)
+      // Elevation profile (Suunto slope-colored + horizontal pinch zoom/pan)
       renderSlopeSummary('slope-summary', slopeSegs, trk);
       const eleSvg = document.getElementById('ele-svg');
       const W = 360, H = 155, padL = 34, padR = 10, padT = 14, padB = 24;
       const cw = W - padL - padR, ch = H - padT - padB;
       const maxD = g.distance_km || 1;
-      const minE = Math.floor((g.min_ele_m || 0) / 50) * 50;
-      const maxE = Math.ceil(((g.max_ele_m || 100) + 10) / 50) * 50;
-      const ex = d => padL + (d / maxD) * cw;
-      const ey = e => padT + ch - ((e - minE) / Math.max(1, maxE - minE)) * ch;
-      const baseY = (padT + ch).toFixed(1);
-      const linePts = trk.map(p => `${ex(p[0]).toFixed(1)},${ey(p[1]).toFixed(1)}`).join(' ');
-      const segAreas = slopeSegs.map((s, idx) => {
-        const slice = trk.slice(s.start, s.end + 1);
-        const sLine = slice.map(p => `${ex(p[0]).toFixed(1)},${ey(p[1]).toFixed(1)}`).join(' ');
-        const x0 = ex(slice[0][0]).toFixed(1), x1 = ex(slice[slice.length - 1][0]).toFixed(1);
-        return `<polygon class="ele-slope-seg" data-seg="${idx}" points="${x0},${baseY} ${sLine} ${x1},${baseY}" fill="${SLOPE_META[s.cat].color}" opacity="0.84"/>`;
-      }).join('');
-      let grid = '';
-      for (let i = 0; i <= 3; i++) {
-        const val = Math.round(minE + (maxE - minE) * i / 3);
-        const y = ey(val);
-        grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`;
-        grid += `<text x="${padL-4}" y="${(y+3).toFixed(1)}" font-size="9" fill="#64748b" text-anchor="end">${val}m</text>`;
-      }
-      eleSvg.innerHTML = `${grid}
-        ${segAreas}
-        <polyline points="${linePts}" fill="none" stroke="#0f172a" stroke-width="1.2" stroke-linejoin="round" opacity="0.85"/>
-        <text x="${padL}" y="${H-6}" font-size="9.5" fill="#64748b">0 km</text>
-        <text x="${W-padR}" y="${H-6}" font-size="9.5" fill="#64748b" text-anchor="end">${maxD} km</text>
-        <line id="ele-line" x1="-10" y1="${padT}" x2="-10" y2="${padT+ch}" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3,2" style="display:none;"/>
-        <circle id="ele-dot" cx="-10" cy="-10" r="4" fill="#2563eb" stroke="#fff" stroke-width="1.5" style="display:none;"/>`;
-
+      const minSpan = Math.max(0.8, maxD * 0.08);
+      let viewD0 = 0, viewD1 = maxD;
+      let activeSegIdx = -1;
       const readout = document.getElementById('ele-readout');
+      const resetBtn = document.getElementById('ele-zoom-reset');
+      const clampView = (d0, d1) => {
+        const span = Math.max(minSpan, Math.min(maxD, d1 - d0));
+        const s = Math.max(0, Math.min(maxD - span, d0));
+        return [s, s + span];
+      };
+      const ex = d => padL + ((d - viewD0) / Math.max(0.01, viewD1 - viewD0)) * cw;
+
+      function drawEle() {
+        const span = Math.max(0.01, viewD1 - viewD0);
+        const vis = trk.filter(p => p[0] >= viewD0 - 0.05 && p[0] <= viewD1 + 0.05);
+        const src = vis.length >= 2 ? vis : trk;
+        const vMin = Math.min(...src.map(p => p[1]));
+        const vMax = Math.max(...src.map(p => p[1]));
+        const minE = Math.floor(vMin / 25) * 25;
+        const maxE = Math.ceil((vMax + 10) / 25) * 25;
+        const ey = e => padT + ch - ((e - minE) / Math.max(10, maxE - minE)) * ch;
+        const baseY = (padT + ch).toFixed(1);
+        const linePts = trk.map(p => `${ex(p[0]).toFixed(1)},${ey(p[1]).toFixed(1)}`).join(' ');
+        const segAreas = slopeSegs.map((s, idx) => {
+          const slice = trk.slice(s.start, s.end + 1);
+          if (slice[slice.length - 1][0] < viewD0 - 0.2 || slice[0][0] > viewD1 + 0.2) return '';
+          const sLine = slice.map(p => `${ex(p[0]).toFixed(1)},${ey(p[1]).toFixed(1)}`).join(' ');
+          const x0 = ex(slice[0][0]).toFixed(1), x1 = ex(slice[slice.length - 1][0]).toFixed(1);
+          const op = activeSegIdx >= 0 ? (idx === activeSegIdx ? '0.96' : '0.32') : '0.84';
+          return `<polygon class="ele-slope-seg" data-seg="${idx}" points="${x0},${baseY} ${sLine} ${x1},${baseY}" fill="${SLOPE_META[s.cat].color}" opacity="${op}"/>`;
+        }).join('');
+        let grid = '';
+        for (let i = 0; i <= 3; i++) {
+          const val = Math.round(minE + (maxE - minE) * i / 3);
+          const y = ey(val);
+          grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>`;
+          grid += `<text x="${padL-4}" y="${(y+3).toFixed(1)}" font-size="9" fill="#64748b" text-anchor="end">${val}m</text>`;
+        }
+        const midD = (viewD0 + viewD1) / 2;
+        const fmtD = d => span < 4 ? d.toFixed(2) : d.toFixed(1);
+        eleSvg.innerHTML = `<defs><clipPath id="ele-clip"><rect x="${padL}" y="${padT}" width="${cw}" height="${ch}"/></clipPath></defs>
+          ${grid}
+          <g clip-path="url(#ele-clip)">
+            ${segAreas}
+            <polyline points="${linePts}" fill="none" stroke="#0f172a" stroke-width="1.2" stroke-linejoin="round" opacity="0.85"/>
+          </g>
+          <text x="${padL}" y="${H-6}" font-size="9.5" fill="#64748b">${fmtD(viewD0)} km</text>
+          <text x="${padL + cw/2}" y="${H-6}" font-size="9" fill="#94a3b8" text-anchor="middle">${fmtD(midD)} km</text>
+          <text x="${W-padR}" y="${H-6}" font-size="9.5" fill="#64748b" text-anchor="end">${fmtD(viewD1)} km</text>
+          <line id="ele-line" x1="-10" y1="${padT}" x2="-10" y2="${padT+ch}" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="3,2" style="display:none;"/>
+          <circle id="ele-dot" cx="-10" cy="-10" r="4" fill="#2563eb" stroke="#fff" stroke-width="1.5" style="display:none;"/>`;
+        if (resetBtn) {
+          const z = maxD / span;
+          resetBtn.textContent = z > 1.05 ? `전체 (${z.toFixed(1)}x)` : '전체';
+          resetBtn.style.background = z > 1.05 ? '#eff6ff' : '#fff';
+          resetBtn.style.color = z > 1.05 ? '#2563eb' : '#334155';
+        }
+        window._curEy = ey;
+      }
+      drawEle();
+
+      const zoomBy = (factor, centerD) => {
+        const span = viewD1 - viewD0;
+        const c = (centerD !== undefined) ? centerD : (viewD0 + viewD1) / 2;
+        const frac = (c - viewD0) / Math.max(0.01, span);
+        const newSpan = Math.max(minSpan, Math.min(maxD, span / factor));
+        [viewD0, viewD1] = clampView(c - frac * newSpan, c + (1 - frac) * newSpan);
+        drawEle();
+      };
+      const zi = document.getElementById('ele-zoom-in');
+      const zo = document.getElementById('ele-zoom-out');
+      if (zi) zi.onclick = () => zoomBy(1.6);
+      if (zo) zo.onclick = () => zoomBy(0.625);
+      if (resetBtn) resetBtn.onclick = () => { [viewD0, viewD1] = [0, maxD]; drawEle(); };
+
       function updateAtClientX(clientX) {
         const rect = eleSvg.getBoundingClientRect();
         const x = ((clientX - rect.left) / rect.width) * W;
         const frac = Math.max(0, Math.min(1, (x - padL) / cw));
-        const targetD = frac * maxD;
+        const targetD = viewD0 + frac * (viewD1 - viewD0);
         let bestIdx = 0;
         for (let i = 1; i < trk.length; i++) if (Math.abs(trk[i][0] - targetD) < Math.abs(trk[bestIdx][0] - targetD)) bestIdx = i;
         const best = trk[bestIdx];
+        const ey = window._curEy || (e => padT + ch);
         const lx = ex(best[0]), ly = ey(best[1]);
         const line = document.getElementById('ele-line'), dot = document.getElementById('ele-dot');
         if (line) { line.setAttribute('x1', lx); line.setAttribute('x2', lx); line.style.display = 'block'; }
@@ -617,6 +670,7 @@
         if (mc) { mc.setAttribute('cx', px(best[3]).toFixed(1)); mc.setAttribute('cy', py(best[2]).toFixed(1)); mc.style.display = 'block'; }
         const activeSeg = slopeSegs.find(s => bestIdx >= s.start && bestIdx <= s.end) || slopeSegs[0];
         if (activeSeg) {
+          activeSegIdx = activeSeg.idx;
           const m = SLOPE_META[activeSeg.cat];
           const sLenM = Math.round((trk[activeSeg.end][0] - trk[activeSeg.start][0]) * 1000);
           const sElev = Math.round(trk[activeSeg.end][1] - trk[activeSeg.start][1]);
@@ -628,7 +682,14 @@
               `<strong style="color:${m.color};font-size:13px;">${m.label} ${activeSeg.rank}/${catRank[activeSeg.cat]}</strong>` +
               `<span style="color:#0f172a;font-weight:700;">${m.sym} ${elevTxt}</span>` +
               `<span style="color:#475569;font-weight:700;">📏 ${lenTxt}</span>` +
-              `<span style="margin-left:auto;font-size:11px;color:#64748b;cursor:pointer;" onclick="renderSlopeSummary('slope-summary', window._curSegs, window._curTrk);document.querySelectorAll('.ele-slope-seg').forEach(e=>e.setAttribute('opacity','0.84'));document.querySelectorAll('.map-slope-seg').forEach(e=>{e.setAttribute('opacity','1');e.setAttribute('stroke-width','4');});">전체 ✕</span></div>`;
+              `<span id="slope-rst-btn" style="margin-left:auto;font-size:11px;color:#64748b;cursor:pointer;">전체 ✕</span></div>`;
+            const rst = document.getElementById('slope-rst-btn');
+            if (rst) rst.onclick = () => {
+              activeSegIdx = -1;
+              renderSlopeSummary('slope-summary', window._curSegs, window._curTrk);
+              document.querySelectorAll('.ele-slope-seg').forEach(e => e.setAttribute('opacity', '0.84'));
+              document.querySelectorAll('.map-slope-seg').forEach(e => { e.setAttribute('opacity', '1'); e.setAttribute('stroke-width', '4'); });
+            };
           }
           document.querySelectorAll('.ele-slope-seg').forEach(el => el.setAttribute('opacity', Number(el.dataset.seg) === activeSeg.idx ? '0.96' : '0.32'));
           document.querySelectorAll('.map-slope-seg').forEach(el => {
@@ -639,8 +700,44 @@
         }
         if (readout) readout.textContent = `${best[0].toFixed(2)} km · ${Math.round(best[1])} m`;
       }
-      eleSvg.onpointerdown = e => { updateAtClientX(e.clientX); eleSvg.setPointerCapture(e.pointerId); };
-      eleSvg.onpointermove = e => { if (e.buttons) updateAtClientX(e.clientX); };
+
+      let ePinch = null;
+      eleSvg.onwheel = e => {
+        e.preventDefault();
+        const rect = eleSvg.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (((e.clientX - rect.left) / rect.width) * W - padL) / cw));
+        zoomBy(e.deltaY < 0 ? 1.25 : 0.8, viewD0 + frac * (viewD1 - viewD0));
+      };
+      eleSvg.ontouchstart = e => {
+        if (e.touches.length === 2) {
+          const rect = eleSvg.getBoundingClientRect();
+          const x0 = e.touches[0].clientX, x1 = e.touches[1].clientX;
+          const dist = Math.max(20, Math.abs(x1 - x0));
+          const midFrac = Math.max(0, Math.min(1, ((((x0 + x1) / 2 - rect.left) / rect.width) * W - padL) / cw));
+          ePinch = { dist, d0: viewD0, d1: viewD1, midD: viewD0 + midFrac * (viewD1 - viewD0) };
+        } else if (e.touches.length === 1) {
+          updateAtClientX(e.touches[0].clientX);
+        }
+      };
+      eleSvg.ontouchmove = e => {
+        if (e.touches.length === 2 && ePinch) {
+          e.preventDefault();
+          const rect = eleSvg.getBoundingClientRect();
+          const x0 = e.touches[0].clientX, x1 = e.touches[1].clientX;
+          const dist = Math.max(20, Math.abs(x1 - x0));
+          const scale = dist / ePinch.dist;
+          const newSpan = Math.max(minSpan, Math.min(maxD, (ePinch.d1 - ePinch.d0) / scale));
+          const newMidFrac = Math.max(0, Math.min(1, ((((x0 + x1) / 2 - rect.left) / rect.width) * W - padL) / cw));
+          [viewD0, viewD1] = clampView(ePinch.midD - newMidFrac * newSpan, ePinch.midD + (1 - newMidFrac) * newSpan);
+          drawEle();
+        } else if (e.touches.length === 1 && !ePinch) {
+          e.preventDefault();
+          updateAtClientX(e.touches[0].clientX);
+        }
+      };
+      eleSvg.ontouchend = e => { if (e.touches.length < 2) ePinch = null; };
+      eleSvg.onpointerdown = e => { if (e.pointerType === 'mouse') { updateAtClientX(e.clientX); eleSvg.setPointerCapture(e.pointerId); } };
+      eleSvg.onpointermove = e => { if (e.pointerType === 'mouse' && e.buttons) updateAtClientX(e.clientX); };
 
       // Waypoints
       const wlist = (g.waypoints || []).filter(w => w.cat !== 'turn' || w.major);
