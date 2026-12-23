@@ -408,16 +408,16 @@
     const SLOPE_ORDER = ['flat', 'steep_up', 'up', 'down', 'steep_down'];
 
     function slopeCat(gradePct) {
-      if (gradePct >= 16) return 'steep_up';
-      if (gradePct >= 3.5) return 'up';
-      if (gradePct <= -16) return 'steep_down';
-      if (gradePct <= -3.5) return 'down';
+      if (gradePct >= 16.5) return 'steep_up';
+      if (gradePct >= 3.25) return 'up';
+      if (gradePct <= -16.5) return 'steep_down';
+      if (gradePct <= -3.25) return 'down';
       return 'flat';
     }
 
     function computeSlopeSegments(trk) {
       if (!trk || trk.length < 2) return [];
-      const win = 0.26;
+      const win = 0.24;
       const raw = [];
       for (let i = 0; i < trk.length - 1; i++) {
         const d0 = trk[i][0], d1 = trk[i + 1][0];
@@ -438,11 +438,11 @@
           segs.push({ cat: c, start: k, end: k + 1 });
         }
       }
-      // Merge tiny <0.12km blips into previous segment
+      // Merge tiny <0.09km blips into previous segment
       const merged = [];
       for (const s of segs) {
         const dLen = (trk[s.end][0] - trk[s.start][0]);
-        if (merged.length && dLen < 0.12) {
+        if (merged.length && dLen < 0.09) {
           merged[merged.length - 1].end = s.end;
         } else {
           merged.push({ ...s });
