@@ -259,7 +259,7 @@
 
       <div class="sec-head">
         <strong>🗺️ 코스 경로 (등고선 지형도)</strong>
-        <span>버튼·드래그로 최대 6배 확대</span>
+        <span>두 손가락·버튼·휠 최대 6배 확대</span>
       </div>
       <div id="map-wrap" class="map-wrap">
         <div id="map-inner" class="map-inner">
@@ -380,16 +380,68 @@
       applyZoom();
     }
 
-    let dragState = null;
+    let dragState = null, pinchState = null;
     (function initMapDrag() {
       const wrap = document.getElementById('map-wrap');
+      wrap.addEventListener('wheel', e => {
+        e.preventDefault();
+        const rect = wrap.getBoundingClientRect();
+        const cx = e.clientX - rect.left, cy = e.clientY - rect.top;
+        const oldS = zoom.scale;
+        const newS = Math.max(1, Math.min(6, oldS * (e.deltaY < 0 ? 1.25 : 0.8)));
+        zoom.x = cx - (cx - zoom.x) * (newS / oldS);
+        zoom.y = cy - (cy - zoom.y) * (newS / oldS);
+        zoom.scale = newS;
+        if (newS === 1) { zoom.x = 0; zoom.y = 0; }
+        wrap.style.touchAction = newS > 1 ? 'none' : 'pan-y';
+        applyZoom();
+      }, { passive: false });
+      wrap.addEventListener('touchstart', e => {
+        if (e.touches.length === 2) {
+          dragState = null;
+          const rect = wrap.getBoundingClientRect();
+          const t0 = e.touches[0], t1 = e.touches[1];
+          const dist = Math.max(20, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+          const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+          pinchState = { dist, scale: zoom.scale, x: zoom.x, y: zoom.y, mapX: (midX - zoom.x) / zoom.scale, mapY: (midY - zoom.y) / zoom.scale };
+        } else if (e.touches.length === 1 && zoom.scale > 1) {
+          dragState = { x: e.touches[0].clientX - zoom.x, y: e.touches[0].clientY - zoom.y };
+        }
+      }, { passive: true });
+      wrap.addEventListener('touchmove', e => {
+        if (e.touches.length === 2 && pinchState) {
+          e.preventDefault();
+          const rect = wrap.getBoundingClientRect();
+          const t0 = e.touches[0], t1 = e.touches[1];
+          const dist = Math.max(20, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+          const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+          const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+          const newS = Math.max(1, Math.min(6, pinchState.scale * (dist / pinchState.dist)));
+          zoom.scale = newS;
+          zoom.x = midX - pinchState.mapX * newS;
+          zoom.y = midY - pinchState.mapY * newS;
+          if (newS === 1) { zoom.x = 0; zoom.y = 0; }
+          wrap.style.touchAction = newS > 1 ? 'none' : 'pan-y';
+          applyZoom();
+        } else if (e.touches.length === 1 && dragState && !pinchState) {
+          e.preventDefault();
+          zoom.x = e.touches[0].clientX - dragState.x;
+          zoom.y = e.touches[0].clientY - dragState.y;
+          applyZoom();
+        }
+      }, { passive: false });
+      wrap.addEventListener('touchend', e => {
+        if (e.touches.length < 2) pinchState = null;
+        if (e.touches.length === 0) dragState = null;
+      });
       wrap.addEventListener('pointerdown', e => {
-        if (zoom.scale <= 1) return;
+        if (e.pointerType !== 'mouse' || zoom.scale <= 1) return;
         dragState = { x: e.clientX - zoom.x, y: e.clientY - zoom.y };
         wrap.setPointerCapture(e.pointerId);
       });
       wrap.addEventListener('pointermove', e => {
-        if (!dragState) return;
+        if (e.pointerType !== 'mouse' || !dragState) return;
         zoom.x = e.clientX - dragState.x;
         zoom.y = e.clientY - dragState.y;
         applyZoom();
